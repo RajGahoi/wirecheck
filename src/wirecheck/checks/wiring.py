@@ -1192,7 +1192,7 @@ def _extract_env_prefix(cls: ast.ClassDef) -> str:
                             if kw.arg == "env_prefix" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
                                 return kw.value.value
                     elif isinstance(stmt.value, ast.Dict):
-                        for k, v in zip(stmt.value.keys, stmt.value.values):
+                        for k, v in zip(stmt.value.keys, stmt.value.values, strict=True):
                             if isinstance(k, ast.Constant) and k.value == "env_prefix" and isinstance(v, ast.Constant) and isinstance(v.value, str):
                                 return v.value
         elif isinstance(stmt, ast.ClassDef) and stmt.name == "Config":
@@ -1256,9 +1256,10 @@ def _required_settings_fields(source: str) -> list[tuple[int, str]]:
             field_name = stmt.target.id
             if field_name == "model_config":
                 continue
-            if stmt.value is not None:
-                if not (isinstance(stmt.value, ast.Call) and _field_call_is_required_without_alias(stmt.value)):
-                    continue
+            if stmt.value is not None and not (
+                isinstance(stmt.value, ast.Call) and _field_call_is_required_without_alias(stmt.value)
+            ):
+                continue
             env_name = f"{env_prefix}{field_name}".upper()
             found.append((stmt.lineno, env_name))
     return found
