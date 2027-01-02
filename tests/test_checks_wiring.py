@@ -701,6 +701,48 @@ def test_wc304_env_template_with_utf8_bom(tmp_path):
     assert not findings_for(repo.check(), "WC304")
 
 
+def test_wc304_pydantic_settings_missing_and_silent_cases(tmp_path):
+    repo = (
+        Repo(tmp_path)
+        .write({".env.example": "APP_DEBUG=false\n", "app/__init__.py": "", "app/cfg.py": ""})
+        .commit()
+    )
+    repo.write(
+        {
+            "app/cfg.py": (
+                "from typing import Optional\n"
+                "from pydantic import Field\n"
+                "from pydantic_settings import BaseSettings, SettingsConfigDict\n\n"
+                "class Settings(BaseSettings):\n"
+                "    model_config = SettingsConfigDict(env_prefix='APP_')\n"
+                "    stripe_key: str\n"
+                "    debug: bool\n"
+                "    timeout: int = 30\n"
+                "    optional_note: Optional[str] = None\n"
+                "    aliased: str = Field(..., alias='CUSTOM_ALIAS')\n"
+                "    val_aliased: str = Field(..., validation_alias='CUSTOM_VAL')\n"
+            )
+        }
+    )
+    findings = findings_for(repo.check(), "WC304")
+    assert len(findings) == 1
+    assert "APP_STRIPE_KEY" in findings[0].message
+
+
+def test_wc304_pydantic_settings_silent_without_env_example(tmp_path):
+    repo = Repo(tmp_path).write({"app/__init__.py": "", "app/cfg.py": ""}).commit()
+    repo.write(
+        {
+            "app/cfg.py": (
+                "from pydantic_settings import BaseSettings\n\n"
+                "class Settings(BaseSettings):\n"
+                "    stripe_key: str\n"
+            )
+        }
+    )
+    assert not findings_for(repo.check(), "WC304")
+
+
 def test_wc304_silent_when_set_via_update_or_ior(tmp_path):
     repo = Repo(tmp_path).write({".env.example": "APP_ENV=dev\n", "app/__init__.py": "", "app/cfg.py": ""}).commit()
     repo.write(

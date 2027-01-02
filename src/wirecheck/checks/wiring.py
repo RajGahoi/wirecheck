@@ -1172,13 +1172,106 @@ def _required_environ_reads(source: str) -> list[tuple[int, str]]:
     return found
 
 
+def _is_pydantic_settings_base(
+    base: ast.expr, settings_bases: set[str], ps_modules: set[str]
+) -> bool:
+    if isinstance(base, ast.Name):
+        return base.id in settings_bases
+    if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
+        return base.value.id in ps_modules and base.attr == "BaseSettings"
+    return False
+
+
+def _extract_env_prefix(cls: ast.ClassDef) -> str:
+    for stmt in cls.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name) and target.id == "model_config":
+                    if isinstance(stmt.value, ast.Call):
+                        for kw in stmt.value.keywords:
+                            if kw.arg == "env_prefix" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                                return kw.value.value
+                    elif isinstance(stmt.value, ast.Dict):
+                        for k, v in zip(stmt.value.keys, stmt.value.values):
+                            if isinstance(k, ast.Constant) and k.value == "env_prefix" and isinstance(v, ast.Constant) and isinstance(v.value, str):
+                                return v.value
+        elif isinstance(stmt, ast.ClassDef) and stmt.name == "Config":
+            for sub in stmt.body:
+                if isinstance(sub, ast.Assign):
+                    for t in sub.targets:
+                        if isinstance(t, ast.Name) and t.id == "env_prefix" and isinstance(sub.value, ast.Constant) and isinstance(sub.value.value, str):
+                            return sub.value.value
+    return ""
+
+
+def _field_call_is_required_without_alias(call: ast.Call) -> bool:
+    func = call.func
+    is_field = (isinstance(func, ast.Name) and func.id == "Field") or (
+        isinstance(func, ast.Attribute) and func.attr == "Field"
+    )
+    if not is_field:
+        return False
+    for kw in call.keywords:
+        if kw.arg in {"alias", "validation_alias", "default", "default_factory"}:
+            return False
+    if call.args:
+        first = call.args[0]
+        if not (isinstance(first, ast.Constant) and first.value is Ellipsis):
+            return False
+    return True
+
+
+def _required_settings_fields(source: str) -> list[tuple[int, str]]:
+    """Return `(line, ENV_VAR_NAME)` for required `BaseSettings` fields without defaults or aliases."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+
+    settings_bases: set[str] = set()
+    ps_modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "pydantic_settings":
+            for alias in node.names:
+                if alias.name == "BaseSettings":
+                    settings_bases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pydantic_settings":
+                    ps_modules.add(alias.asname or alias.name)
+
+    if not settings_bases and not ps_modules:
+        return []
+
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        if not any(_is_pydantic_settings_base(b, settings_bases, ps_modules) for b in node.bases):
+            continue
+        env_prefix = _extract_env_prefix(node)
+        for stmt in node.body:
+            if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+                continue
+            field_name = stmt.target.id
+            if field_name == "model_config":
+                continue
+            if stmt.value is not None:
+                if not (isinstance(stmt.value, ast.Call) and _field_call_is_required_without_alias(stmt.value)):
+                    continue
+            env_name = f"{env_prefix}{field_name}".upper()
+            found.append((stmt.lineno, env_name))
+    return found
+
+
 def _missing_env_example_vars(ctx: CheckContext) -> Iterator[Finding]:
-    """WC304: a new `os.environ["X"]` lookup missing from `.env.example` / `.env.sample` / `.env.template`."""
+    """WC304: a new `os.environ["X"]` lookup or required `BaseSettings` field missing from `.env.example`."""
     template_vars_cache: dict[str, set[str]] = {}
     base_vars: set[str] = set()
     for rel, base_src in ctx.changes.base_sources.items():
         if rel.endswith(PYTHON_SUFFIXES) and base_src:
             base_vars.update(name for _, name in _required_environ_reads(base_src))
+            base_vars.update(name.upper() for _, name in _required_settings_fields(base_src))
 
     for m in ctx.changed_modules():
         if m.is_test:
@@ -1217,6 +1310,27 @@ def _missing_env_example_vars(ctx: CheckContext) -> Iterator[Finding]:
                 f"new environment variable `{name}` is read via `os.environ[{name!r}]`, "
                 f"but is missing from `{primary_template}`",
                 f"Add `{name}=` to `{primary_template}`, or use `os.environ.get({name!r})` if it is optional.",
+                name,
+            )
+
+        documented_upper = {d.upper() for d in documented}
+        for line, name in _required_settings_fields(source):
+            if (
+                not ctx.is_new_line(m, line)
+                or name in base_vars
+                or name in documented_upper
+                or name in reported
+                or _is_system_env_var(name)
+            ):
+                continue
+            reported.add(name)
+            yield finding(
+                "WC304",
+                Severity.WARNING,
+                m,
+                line,
+                f"new required `BaseSettings` field `{name}` is missing from `{primary_template}`",
+                f"Add `{name}=` to `{primary_template}`, or give the field a default value if it is optional.",
                 name,
             )
 
