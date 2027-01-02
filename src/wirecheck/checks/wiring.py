@@ -1172,9 +1172,7 @@ def _required_environ_reads(source: str) -> list[tuple[int, str]]:
     return found
 
 
-def _is_pydantic_settings_base(
-    base: ast.expr, settings_bases: set[str], ps_modules: set[str]
-) -> bool:
+def _is_pydantic_settings_base(base: ast.expr, settings_bases: set[str], ps_modules: set[str]) -> bool:
     if isinstance(base, ast.Name):
         return base.id in settings_bases
     if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
@@ -1189,17 +1187,31 @@ def _extract_env_prefix(cls: ast.ClassDef) -> str:
                 if isinstance(target, ast.Name) and target.id == "model_config":
                     if isinstance(stmt.value, ast.Call):
                         for kw in stmt.value.keywords:
-                            if kw.arg == "env_prefix" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            if (
+                                kw.arg == "env_prefix"
+                                and isinstance(kw.value, ast.Constant)
+                                and isinstance(kw.value.value, str)
+                            ):
                                 return kw.value.value
                     elif isinstance(stmt.value, ast.Dict):
                         for k, v in zip(stmt.value.keys, stmt.value.values, strict=True):
-                            if isinstance(k, ast.Constant) and k.value == "env_prefix" and isinstance(v, ast.Constant) and isinstance(v.value, str):
+                            if (
+                                isinstance(k, ast.Constant)
+                                and k.value == "env_prefix"
+                                and isinstance(v, ast.Constant)
+                                and isinstance(v.value, str)
+                            ):
                                 return v.value
         elif isinstance(stmt, ast.ClassDef) and stmt.name == "Config":
             for sub in stmt.body:
                 if isinstance(sub, ast.Assign):
                     for t in sub.targets:
-                        if isinstance(t, ast.Name) and t.id == "env_prefix" and isinstance(sub.value, ast.Constant) and isinstance(sub.value.value, str):
+                        if (
+                            isinstance(t, ast.Name)
+                            and t.id == "env_prefix"
+                            and isinstance(sub.value, ast.Constant)
+                            and isinstance(sub.value.value, str)
+                        ):
                             return sub.value.value
     return ""
 

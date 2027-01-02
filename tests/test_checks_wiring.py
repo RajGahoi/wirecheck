@@ -702,11 +702,7 @@ def test_wc304_env_template_with_utf8_bom(tmp_path):
 
 
 def test_wc304_pydantic_settings_missing_and_silent_cases(tmp_path):
-    repo = (
-        Repo(tmp_path)
-        .write({".env.example": "APP_DEBUG=false\n", "app/__init__.py": "", "app/cfg.py": ""})
-        .commit()
-    )
+    repo = Repo(tmp_path).write({".env.example": "APP_DEBUG=false\n", "app/__init__.py": "", "app/cfg.py": ""}).commit()
     repo.write(
         {
             "app/cfg.py": (
@@ -734,9 +730,7 @@ def test_wc304_pydantic_settings_silent_without_env_example(tmp_path):
     repo.write(
         {
             "app/cfg.py": (
-                "from pydantic_settings import BaseSettings\n\n"
-                "class Settings(BaseSettings):\n"
-                "    stripe_key: str\n"
+                "from pydantic_settings import BaseSettings\n\nclass Settings(BaseSettings):\n    stripe_key: str\n"
             )
         }
     )
