@@ -1180,40 +1180,82 @@ def _is_pydantic_settings_base(base: ast.expr, settings_bases: set[str], ps_modu
     return False
 
 
-def _extract_env_prefix(cls: ast.ClassDef) -> str:
+def _extract_env_prefix(cls: ast.ClassDef) -> str | None:
+    """Return literal `env_prefix`, or `None` if the class config cannot be statically proven."""
+    if cls.keywords:
+        return None
     for stmt in cls.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == "settings_customise_sources":
+            return None
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id == "model_config":
+            return None
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
                 if isinstance(target, ast.Name) and target.id == "model_config":
                     if isinstance(stmt.value, ast.Call):
+                        prefix = ""
                         for kw in stmt.value.keywords:
-                            if (
-                                kw.arg == "env_prefix"
-                                and isinstance(kw.value, ast.Constant)
-                                and isinstance(kw.value.value, str)
-                            ):
-                                return kw.value.value
-                    elif isinstance(stmt.value, ast.Dict):
+                            if kw.arg in {"alias_generator", "env_nested_delimiter"}:
+                                return None
+                            if kw.arg == "env_prefix":
+                                if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                                    prefix = kw.value.value
+                                else:
+                                    return None
+                        return prefix
+                    if isinstance(stmt.value, ast.Dict):
+                        prefix = ""
                         for k, v in zip(stmt.value.keys, stmt.value.values, strict=True):
-                            if (
-                                isinstance(k, ast.Constant)
-                                and k.value == "env_prefix"
-                                and isinstance(v, ast.Constant)
-                                and isinstance(v.value, str)
-                            ):
-                                return v.value
+                            if isinstance(k, ast.Constant) and k.value in {"alias_generator", "env_nested_delimiter"}:
+                                return None
+                            if isinstance(k, ast.Constant) and k.value == "env_prefix":
+                                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                                    prefix = v.value
+                                else:
+                                    return None
+                        return prefix
+                    return None
         elif isinstance(stmt, ast.ClassDef) and stmt.name == "Config":
+            prefix = ""
             for sub in stmt.body:
                 if isinstance(sub, ast.Assign):
                     for t in sub.targets:
-                        if (
-                            isinstance(t, ast.Name)
-                            and t.id == "env_prefix"
-                            and isinstance(sub.value, ast.Constant)
-                            and isinstance(sub.value.value, str)
-                        ):
-                            return sub.value.value
+                        if isinstance(t, ast.Name):
+                            if t.id in {"alias_generator", "env_nested_delimiter"}:
+                                return None
+                            if t.id == "env_prefix":
+                                if isinstance(sub.value, ast.Constant) and isinstance(sub.value.value, str):
+                                    prefix = sub.value.value
+                                else:
+                                    return None
+            return prefix
     return ""
+
+
+def _is_classvar_annotation(annotation: ast.expr) -> bool:
+    if isinstance(annotation, ast.Subscript):
+        val = annotation.value
+        return (isinstance(val, ast.Name) and val.id == "ClassVar") or (
+            isinstance(val, ast.Attribute) and val.attr == "ClassVar"
+        )
+    return (isinstance(annotation, ast.Name) and annotation.id == "ClassVar") or (
+        isinstance(annotation, ast.Attribute) and annotation.attr == "ClassVar"
+    )
+
+
+def _annotated_has_default_or_alias(annotation: ast.expr) -> bool:
+    if not isinstance(annotation, ast.Subscript):
+        return False
+    val = annotation.value
+    is_annotated = (isinstance(val, ast.Name) and val.id == "Annotated") or (
+        isinstance(val, ast.Attribute) and val.attr == "Annotated"
+    )
+    if not is_annotated or not isinstance(annotation.slice, ast.Tuple):
+        return False
+    return any(
+        isinstance(meta, ast.Call) and not _field_call_is_required_without_alias(meta)
+        for meta in annotation.slice.elts[1:]
+    )
 
 
 def _field_call_is_required_without_alias(call: ast.Call) -> bool:
@@ -1259,14 +1301,18 @@ def _required_settings_fields(source: str) -> list[tuple[int, str]]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
             continue
-        if not any(_is_pydantic_settings_base(b, settings_bases, ps_modules) for b in node.bases):
+        if len(node.bases) != 1 or not _is_pydantic_settings_base(node.bases[0], settings_bases, ps_modules):
             continue
         env_prefix = _extract_env_prefix(node)
+        if env_prefix is None:
+            continue
         for stmt in node.body:
             if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
                 continue
             field_name = stmt.target.id
-            if field_name == "model_config":
+            if field_name == "model_config" or field_name.startswith("_"):
+                continue
+            if _is_classvar_annotation(stmt.annotation) or _annotated_has_default_or_alias(stmt.annotation):
                 continue
             if stmt.value is not None and not (
                 isinstance(stmt.value, ast.Call) and _field_call_is_required_without_alias(stmt.value)

@@ -737,6 +737,95 @@ def test_wc304_pydantic_settings_silent_without_env_example(tmp_path):
     assert not findings_for(repo.check(), "WC304")
 
 
+@pytest.mark.parametrize(
+    "cfg_source",
+    [
+        # 1. ClassVar and private _-prefixed attributes
+        (
+            "from typing import ClassVar\n"
+            "from pydantic_settings import BaseSettings\n\n"
+            "class Settings(BaseSettings):\n"
+            "    a_key: ClassVar[str]\n"
+            "    _cache: dict\n"
+        ),
+        # 2. Alias or default inside Annotated
+        (
+            "from typing import Annotated\n"
+            "from pydantic import Field\n"
+            "from pydantic_settings import BaseSettings\n\n"
+            "class Settings(BaseSettings):\n"
+            "    a_key: Annotated[str, Field(alias='DATABASE_URL')]\n"
+            "    b_key: Annotated[str, Field(default='x')]\n"
+        ),
+        # 3a. Non-literal env_prefix
+        (
+            "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
+            "PRE = 'APP_'\n"
+            "class Settings(BaseSettings):\n"
+            "    model_config = SettingsConfigDict(env_prefix=PRE)\n"
+            "    stripe_key: str\n"
+        ),
+        # 3b. Non-literal model_config
+        (
+            "from pydantic_settings import BaseSettings\n"
+            "CFG = {'env_prefix': 'APP_'}\n"
+            "class Settings(BaseSettings):\n"
+            "    model_config = CFG\n"
+            "    stripe_key: str\n"
+        ),
+        # 3c. Class keyword argument
+        (
+            "from pydantic_settings import BaseSettings\n"
+            "class Settings(BaseSettings, env_prefix='APP_'):\n"
+            "    stripe_key: str\n"
+        ),
+        # 3d. Annotated model_config
+        (
+            "from typing import ClassVar\n"
+            "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
+            "class Settings(BaseSettings):\n"
+            "    model_config: ClassVar[SettingsConfigDict] = SettingsConfigDict(env_prefix='APP_')\n"
+            "    stripe_key: str\n"
+        ),
+        # 3e. Second base class
+        (
+            "from pydantic_settings import BaseSettings\n"
+            "class SharedConfigMixin:\n"
+            "    pass\n"
+            "class Settings(SharedConfigMixin, BaseSettings):\n"
+            "    stripe_key: str\n"
+        ),
+        # 4a. alias_generator
+        (
+            "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
+            "class Settings(BaseSettings):\n"
+            "    model_config = SettingsConfigDict(alias_generator=str.upper)\n"
+            "    stripe_key: str\n"
+        ),
+        # 4b. env_nested_delimiter
+        (
+            "from pydantic_settings import BaseSettings, SettingsConfigDict\n"
+            "class Settings(BaseSettings):\n"
+            "    model_config = SettingsConfigDict(env_nested_delimiter='__')\n"
+            "    db: str\n"
+        ),
+        # 4c. settings_customise_sources
+        (
+            "from pydantic_settings import BaseSettings\n"
+            "class Settings(BaseSettings):\n"
+            "    stripe_key: str\n"
+            "    @classmethod\n"
+            "    def settings_customise_sources(cls, settings_cls, **kwargs):\n"
+            "        return ()\n"
+        ),
+    ],
+)
+def test_wc304_pydantic_settings_silent_for_unproven_cases(tmp_path, cfg_source):
+    repo = Repo(tmp_path).write({".env.example": "OTHER=1\n", "app/__init__.py": "", "app/cfg.py": ""}).commit()
+    repo.write({"app/cfg.py": cfg_source})
+    assert not findings_for(repo.check(), "WC304")
+
+
 def test_wc304_silent_when_set_via_update_or_ior(tmp_path):
     repo = Repo(tmp_path).write({".env.example": "APP_ENV=dev\n", "app/__init__.py": "", "app/cfg.py": ""}).commit()
     repo.write(
